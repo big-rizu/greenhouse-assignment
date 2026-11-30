@@ -1,0 +1,197 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <DHT.h>
+#include <SoftwareSerial.h>
+
+#define SOIL_PIN       A0
+#define DHT_PIN        5
+#define DHT_TYPE       DHT22
+
+#define BTN_AUTO       2
+#define BTN_MAN_ON     3
+#define BTN_MAN_OFF    4
+
+#define RELAY_PIN      6
+#define LED_AUTO       7
+#define LED_MANUAL     10
+#define LED_WATER      11
+
+#define BT_RX          9
+#define BT_TX          8
+
+const int DRY_VALUE = 750; // Higher analog reading = drier soil
+const int WET_VALUE = 320; // Lower analog reading  = wetter soil 
+
+const float HUMIDITY_THRESHOLD = 35.0; 
+const float TEMP_THRESHOLD     = 37.0; 
+const int   SOIL_MIN_MOISTURE  = 30;   
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+DHT dht(DHT_PIN, DHT_TYPE);
+SoftwareSerial btSerial(BT_RX, BT_TX);
+
+enum Mode { MODE_AUTO, MODE_MANUAL };
+Mode currentMode = MODE_AUTO;
+bool misterOn = false;
+
+unsigned long lastSensorRead = 0;
+const unsigned long sensorInterval = 1000; // Update every 1 second
+
+float temperature = 0.0;
+float humidity = 0.0;
+int rawSoilValue = 0;
+int soilPercent = 0;
+
+void setMister(bool state) {
+  misterOn = state;
+
+  digitalWrite(RELAY_PIN, misterOn ? LOW : HIGH);
+  digitalWrite(LED_WATER, misterOn ? HIGH : LOW);
+}
+
+void updateModeLEDs() {
+  if (currentMode == MODE_AUTO) {
+    digitalWrite(LED_AUTO, HIGH);
+    digitalWrite(LED_MANUAL, LOW);
+  } else {
+    digitalWrite(LED_AUTO, LOW);
+    digitalWrite(LED_MANUAL, HIGH);
+  }
+}
+
+void handleButtons() {
+  if (digitalRead(BTN_AUTO) == LOW) {
+    currentMode = MODE_AUTO;
+    updateModeLEDs();
+    delay(200);
+  } else if (digitalRead(BTN_MAN_ON) == LOW) {
+    currentMode = MODE_MANUAL;
+    setMister(true);
+    updateModeLEDs();
+    delay(200);
+  } else if (digitalRead(BTN_MAN_OFF) == LOW) {
+    currentMode = MODE_MANUAL;
+    setMister(false);
+    updateModeLEDs();
+    delay(200);
+  }
+}
+
+void handleBluetoothCommands() {
+  while (btSerial.available() > 0) {
+    char cmd = toupper(btSerial.read());
+    if (cmd == 'A') {
+      currentMode = MODE_AUTO;
+      updateModeLEDs();
+    } else if (cmd == '1') {
+      currentMode = MODE_MANUAL;
+      setMister(true);
+      updateModeLEDs();
+    } else if (cmd == '0') {
+      currentMode = MODE_MANUAL;
+      setMister(false);
+      updateModeLEDs();
+    }
+  }
+}
+
+void readSensors() {
+  rawSoilValue = analogRead(SOIL_PIN);
+  soilPercent = map(rawSoilValue, DRY_VALUE, WET_VALUE, 0, 100);
+  soilPercent = constrain(soilPercent, 0, 100);
+
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+
+  if (!isnan(h) && !isnan(t)) {
+    humidity = h;
+    temperature = t;
+  }
+
+  Serial.print("T: ");
+  Serial.print(temperature, 1);
+  Serial.print("C | H: ");
+  Serial.print(humidity, 1);
+  Serial.print("% | Soil Raw A0: ");
+  Serial.print(rawSoilValue);
+  Serial.print(" (S: ");
+  Serial.print(soilPercent);
+  Serial.print("%) | Mode: ");
+  Serial.print(currentMode == MODE_AUTO ? "AUTO" : "MANUAL");
+  Serial.print(" | Mister: ");
+  Serial.println(misterOn ? "ON" : "OFF");
+}
+
+void runAutoLogic() {
+  bool airNeedsMist = (humidity < HUMIDITY_THRESHOLD && temperature > TEMP_THRESHOLD);
+
+  bool soilNeedsWater = (soilPercent < SOIL_MIN_MOISTURE);
+
+  if (airNeedsMist || soilNeedsWater) {
+    setMister(true);
+  } else {
+    setMister(false);
+  }
+}
+
+void updateLCD() {
+
+  lcd.setCursor(0, 0);
+  lcd.print("T:");
+  lcd.print(temperature, 1);
+  lcd.print("C ");
+
+  lcd.setCursor(8, 0);
+  lcd.print("H:");
+  lcd.print((int)round(humidity));
+  lcd.print("%   ");
+
+  
+  lcd.setCursor(0, 1);
+  lcd.print("M:");
+  if (soilPercent < 10) lcd.print(" ");
+  lcd.print(soilPercent);
+  lcd.print("% ");
+
+  lcd.print(currentMode == MODE_AUTO ? "AUTO " : "MAN  ");
+  lcd.print(misterOn ? "ON " : "OFF");
+}
+
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(BTN_AUTO, INPUT_PULLUP);
+  pinMode(BTN_MAN_ON, INPUT_PULLUP);
+  pinMode(BTN_MAN_OFF, INPUT_PULLUP);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(LED_AUTO, OUTPUT);
+  pinMode(LED_MANUAL, OUTPUT);
+  pinMode(LED_WATER, OUTPUT);
+
+  setMister(false);
+  updateModeLEDs();
+
+  dht.begin();
+  btSerial.begin(9600);
+
+  lcd.init();
+  lcd.backlight();
+  lcd.clear();
+}
+
+void loop() {
+  handleButtons();
+  handleBluetoothCommands();
+
+  if (millis() - lastSensorRead >= sensorInterval) {
+    lastSensorRead = millis();
+    readSensors();
+
+    if (currentMode == MODE_AUTO) {
+      runAutoLogic();
+    }
+
+    updateLCD();
+  }
+}
